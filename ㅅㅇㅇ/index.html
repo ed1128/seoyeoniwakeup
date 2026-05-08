@@ -1,0 +1,532 @@
+
+<style>
+  body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; min-height: 400px; }
+  #gc { position: relative; width: 360px; height: 580px; margin: 0 auto; overflow: hidden; }
+  canvas { display: block; image-rendering: pixelated; cursor: pointer; }
+</style>
+<h2 class="sr-only">서연이 깨우기 웹게임 — 수학 문제, 리듬 게임, 버튼 피하기 미니게임</h2>
+<div id="gc"><canvas id="c"></canvas></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 360, H = 580;
+canvas.width = W; canvas.height = H;
+
+const STATE = { START:0, SLEEP:1, ALARM:2, MATH:3, CAT_CUE:4, RHYTHM:5, EVADE:6, END:7 };
+let state = STATE.START;
+
+let g = {
+  timer: 0, elapsed: 0, timerActive: false, startTime: 0,
+  mathStep: 0, mathInput: '', mathProblem: null, mathShake: 0, mathCorrect: 0,
+  rhythmGauge: 0, notes: [], missFlash: 0,
+  evadeBtn: { x:120, y:460, w:120, h:50 }, evadeCount: 0,
+  zzz: [{x:220,y:220,a:0,s:12},{x:240,y:190,a:0,s:16},{x:260,y:160,a:0,s:20}],
+  particles: [],
+  catBounce: 0,
+  handL: {press:0}, handR: {press:0},
+  alarmRing: 0,
+  bgStars: Array.from({length:40}, ()=>({x:Math.random()*W, y:Math.random()*H, r:Math.random()*1.5+0.5, twinkle:Math.random()*100}))
+};
+
+function makeMath() {
+  const problems = [
+    () => { const a=Math.floor(Math.random()*40+10), b=Math.floor(Math.random()*40+10); return {q:`${a} + ${b}`, a:a+b}; },
+    () => { const a=Math.floor(Math.random()*8+2), b=Math.floor(Math.random()*8+2); return {q:`${a} × ${b}`, a:a*b}; },
+    () => { const a=Math.floor(Math.random()*8+2), b=Math.floor(Math.random()*10+10); return {q:`${a} × ${b}`, a:a*b}; }
+  ];
+  return problems[g.mathStep]();
+}
+
+function addParticles(x, y, color, n=8) {
+  for(let i=0;i<n;i++){
+    g.particles.push({x, y, vx:(Math.random()-0.5)*6, vy:(Math.random()-0.5)*6, life:1, color});
+  }
+}
+
+// ===== DRAW HELPERS =====
+function drawRoundRect(x,y,w,h,r,fill,stroke,lw=1){
+  ctx.beginPath();
+  ctx.roundRect(x,y,w,h,r);
+  if(fill){ctx.fillStyle=fill;ctx.fill();}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw;ctx.stroke();}
+}
+
+function drawStars(alpha=1) {
+  g.bgStars.forEach(s => {
+    const tw = 0.5 + 0.5*Math.sin((g.timer+s.twinkle)*0.05);
+    ctx.globalAlpha = alpha * tw * 0.8;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawBg() {
+  if(state <= STATE.EVADE) {
+    const grd = ctx.createLinearGradient(0,0,0,H);
+    grd.addColorStop(0,'#1a0a2e');
+    grd.addColorStop(1,'#3a1850');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0,0,W,H);
+    drawStars();
+    // floor
+    ctx.fillStyle = '#2d1b4e';
+    ctx.fillRect(0, H-80, W, 80);
+    // bed (simple pixel-style)
+    drawRoundRect(60, H-130, 240, 60, 8, '#5c3a7e', '#7a4fa0', 2);
+    drawRoundRect(60, H-145, 80, 30, 4, '#7a4fa0');
+    // pillow
+    drawRoundRect(75, H-140, 60, 22, 5, '#d4b8f0', '#b89ed4', 1);
+    // blanket
+    ctx.fillStyle = '#4a2d7a';
+    ctx.fillRect(100, H-128, 180, 45);
+  } else {
+    const grd = ctx.createLinearGradient(0,0,0,H);
+    grd.addColorStop(0,'#87CEEB');
+    grd.addColorStop(1,'#c8eaff');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0,0,W,H);
+    // morning sun
+    ctx.fillStyle = 'rgba(255,220,50,0.3)';
+    ctx.beginPath(); ctx.arc(W-60, 60, 50, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#FFD700';
+    ctx.beginPath(); ctx.arc(W-60, 60, 36, 0, Math.PI*2); ctx.fill();
+  }
+}
+
+function drawPixelChar() {
+  // sleeping character on bed
+  const bx = W/2, by = H-115;
+  // body
+  ctx.fillStyle = '#FFDBAC';
+  ctx.fillRect(bx-40, by-20, 80, 25);
+  // head
+  ctx.fillStyle = '#FFDBAC';
+  drawRoundRect(bx-25, by-42, 50, 35, 10, '#FFDBAC');
+  // hair
+  ctx.fillStyle = '#3d1f00';
+  ctx.fillRect(bx-25, by-42, 50, 12);
+  drawRoundRect(bx-25, by-42, 50, 35, 10, null, null);
+  ctx.fillStyle = '#3d1f00';
+  ctx.fillRect(bx-25, by-35, 8, 28);
+  // eyes closed (sleeping)
+  ctx.strokeStyle = '#5a3010'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(bx-10, by-20, 5, Math.PI*0.1, Math.PI*0.9); ctx.stroke();
+  ctx.beginPath(); ctx.arc(bx+10, by-20, 5, Math.PI*0.1, Math.PI*0.9); ctx.stroke();
+}
+
+function drawPixelCat() {
+  const cx = W/2, cy = 300 + Math.sin(g.catBounce*0.1)*4;
+  // cat body
+  ctx.fillStyle = '#f0a070';
+  drawRoundRect(cx-50, cy, 100, 70, 15, '#f0a070');
+  // cat butt stripe
+  ctx.fillStyle = '#c87040';
+  ctx.fillRect(cx-40, cy+20, 80, 10);
+  ctx.fillRect(cx-40, cy+40, 80, 10);
+  // tail
+  ctx.strokeStyle = '#f0a070'; ctx.lineWidth = 12;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx+50, cy+50);
+  ctx.quadraticCurveTo(cx+90, cy+30, cx+80, cy-10);
+  ctx.stroke();
+  // ears
+  ctx.fillStyle = '#f0a070';
+  ctx.beginPath();
+  ctx.moveTo(cx-40,cy); ctx.lineTo(cx-55,cy-25); ctx.lineTo(cx-20,cy); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx+40,cy); ctx.lineTo(cx+55,cy-25); ctx.lineTo(cx+20,cy); ctx.fill();
+  // face
+  ctx.fillStyle = '#ff9070';
+  ctx.fillRect(cx-25, cy+5, 50, 30);
+  ctx.fillStyle = '#1a0a00';
+  // eyes
+  ctx.fillRect(cx-20, cy+12, 8, 6);
+  ctx.fillRect(cx+12, cy+12, 8, 6);
+  // nose
+  ctx.fillStyle = '#ff5555';
+  ctx.fillRect(cx-4, cy+22, 8, 5);
+}
+
+function drawHand(side, press) {
+  const isL = side === 'L';
+  const bx = isL ? 55 : W-55;
+  const by = 430 + (press > 0 ? 8 : 0);
+  ctx.fillStyle = '#FFDBAC';
+  ctx.strokeStyle = '#c8a07a'; ctx.lineWidth = 1.5;
+  // palm
+  drawRoundRect(bx-25, by, 50, 40, 8, '#FFDBAC', '#c8a07a', 1);
+  // fingers
+  const offsets = [-18, -7, 3, 13];
+  offsets.forEach((ox, i) => {
+    ctx.fillStyle = '#FFDBAC';
+    drawRoundRect(bx+ox, by-22+Math.abs(i-1.5)*3, 12, 26, 5, '#FFDBAC', '#c8a07a', 1);
+  });
+  // thumb
+  drawRoundRect(isL ? bx+22 : bx-34, by+5, 12, 22, 5, '#FFDBAC', '#c8a07a', 1);
+  // label
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(isL ? '◀ L' : 'R ▶', bx, by+60);
+}
+
+function drawNote(n) {
+  const isL = n.side === 'L';
+  const x = isL ? 55 : W-55;
+  const progress = n.y / H;
+  const alpha = Math.min(1, progress * 3);
+  ctx.globalAlpha = alpha;
+  // note shape
+  const grd = ctx.createLinearGradient(x-20, n.y, x+20, n.y+30);
+  grd.addColorStop(0, isL ? '#88aaff' : '#ff88aa');
+  grd.addColorStop(1, isL ? '#4466dd' : '#dd4466');
+  drawRoundRect(x-20, n.y, 40, 28, 6, grd);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(isL ? 'L' : 'R', x, n.y+20);
+  ctx.globalAlpha = 1;
+}
+
+function drawGauge() {
+  const gx = 60, gy = 60, gw = W-120, gh = 22;
+  drawRoundRect(gx, gy, gw, gh, 8, '#333');
+  const pct = g.rhythmGauge / 100;
+  if(pct > 0) {
+    const grd = ctx.createLinearGradient(gx, 0, gx+gw, 0);
+    grd.addColorStop(0, '#ff88aa');
+    grd.addColorStop(1, '#ffaa44');
+    drawRoundRect(gx, gy, gw*pct, gh, 8, grd);
+  }
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 13px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`궁디팡팡 ${Math.floor(g.rhythmGauge)}%`, W/2, gy+16);
+  // hit zone indicator
+  ctx.strokeStyle = 'rgba(255,255,100,0.6)'; ctx.lineWidth = 2;
+  ctx.setLineDash([5,3]);
+  ctx.beginPath(); ctx.moveTo(40, 390); ctx.lineTo(W-40, 390); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(255,255,100,0.5)';
+  ctx.font = '11px monospace';
+  ctx.fillText('↑ 이 선 근처에서 탭!', W/2, 385);
+}
+
+function drawKeypad() {
+  const keys = ['1','2','3','4','5','6','7','8','9','C','0','✓'];
+  const startY = 370;
+  keys.forEach((k, i) => {
+    const col = i % 3, row = Math.floor(i/3);
+    const kx = 30 + col*102, ky = startY + row*56;
+    const isOK = k === '✓', isC = k === 'C';
+    const bg = isOK ? '#2a7a2a' : isC ? '#7a2a2a' : '#2a2a4a';
+    const border = isOK ? '#4aaa4a' : isC ? '#aa4a4a' : '#4a4a7a';
+    drawRoundRect(kx, ky, 96, 50, 8, bg, border, 1.5);
+    ctx.fillStyle = isOK ? '#aaffaa' : isC ? '#ffaaaa' : '#ffffff';
+    ctx.font = `bold 20px monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(k, kx+48, ky+33);
+  });
+}
+
+function drawTimer() {
+  if(!g.timerActive) return;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.textAlign = 'right';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText(`⏱ ${g.elapsed.toFixed(2)}s`, W-15, 38);
+  ctx.textAlign = 'center';
+}
+
+function drawParticles() {
+  g.particles.forEach(p => {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4*p.life, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ===== UPDATE =====
+function update() {
+  g.timer++;
+  if(g.timerActive) g.elapsed = (Date.now() - g.startTime) / 1000;
+
+  // particles
+  g.particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy; p.life -= 0.04; p.vx *= 0.95; p.vy *= 0.95;
+  });
+  g.particles = g.particles.filter(p => p.life > 0);
+
+  if(g.mathShake > 0) g.mathShake--;
+  if(g.missFlash > 0) g.missFlash--;
+  if(g.handL.press > 0) g.handL.press--;
+  if(g.handR.press > 0) g.handR.press--;
+  g.catBounce++;
+
+  if(state === STATE.START && g.timer > 80) { state = STATE.SLEEP; g.timer = 0; }
+  if(state === STATE.SLEEP && g.timer > 150) { state = STATE.ALARM; g.timer = 0; }
+  if(state === STATE.CAT_CUE && g.timer > 100) { state = STATE.RHYTHM; g.notes = []; g.rhythmGauge = 0; g.timer = 0; }
+
+  if(state === STATE.ALARM) { g.alarmRing = (g.alarmRing+1)%20; }
+
+  if(state === STATE.RHYTHM) {
+    if(Math.random() < 0.045 && g.notes.filter(n=>n.side==='L').length < 3)
+      g.notes.push({x:55, y:-20, side:'L', speed: 4+Math.random()*2});
+    if(Math.random() < 0.045 && g.notes.filter(n=>n.side==='R').length < 3)
+      g.notes.push({x:W-55, y:-20, side:'R', speed: 4+Math.random()*2});
+    g.notes.forEach(n => n.y += n.speed);
+    // miss detection — note passed hit zone
+    g.notes.filter(n => n.y > 430 && !n.missed).forEach(n => {
+      n.missed = true;
+      g.rhythmGauge = Math.max(0, g.rhythmGauge - 8);
+      g.missFlash = 15;
+    });
+    g.notes = g.notes.filter(n => n.y < H + 20);
+  }
+}
+
+// ===== DRAW =====
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  drawBg();
+  drawTimer();
+
+  if(state === STATE.START) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ccc'; ctx.font = '16px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('오후 3시...', W/2, H/2 - 20);
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.font = '13px monospace'; ctx.fillText('서연이가 낮잠을 자고 있습니다', W/2, H/2+15);
+    drawPixelChar();
+    return;
+  }
+
+  if(state === STATE.SLEEP) {
+    drawPixelChar();
+    // zzz animation
+    g.zzz.forEach((z,i) => {
+      const yo = (g.timer * 1.2 + i*20) % 80;
+      ctx.globalAlpha = Math.max(0, 1 - yo/80);
+      ctx.fillStyle = '#aaddff';
+      ctx.font = `bold ${z.s}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText('z', z.x, z.y - yo);
+    });
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  if(state === STATE.ALARM) {
+    drawPixelChar();
+    // shake effect
+    const shake = Math.sin(g.alarmRing * Math.PI / 10) * 3;
+    // alarm popup
+    ctx.save();
+    ctx.translate(shake, 0);
+    drawRoundRect(40, 180, 280, 180, 16, '#1a0a0a', '#ff3333', 3);
+    // alarm icon
+    ctx.fillStyle = '#ff3333';
+    ctx.beginPath(); ctx.arc(W/2, 215, 20, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('🔔', W/2, 222);
+    ctx.fillStyle = '#ff5555'; ctx.font = 'bold 24px monospace';
+    ctx.fillText('따르릉!!!', W/2, 260);
+    ctx.fillStyle = '#ccc'; ctx.font = '14px monospace';
+    ctx.fillText('문제를 풀어 알람을 끄세요', W/2, 295);
+    // pulse button
+    const pulse = 0.95 + 0.05*Math.sin(g.timer*0.1);
+    ctx.save(); ctx.translate(W/2, 335); ctx.scale(pulse, pulse);
+    drawRoundRect(-80, -18, 160, 36, 18, '#ff3333', '#ff6666', 2);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText('터치하여 시작', 0, 6);
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  if(state === STATE.MATH) {
+    drawPixelChar();
+    const sx = g.mathShake > 0 ? (Math.random()-0.5)*8 : 0;
+    ctx.save(); ctx.translate(sx, 0);
+    drawRoundRect(20, 100, W-40, 250, 14, 'rgba(20,10,40,0.95)', '#7744aa', 2);
+    ctx.fillStyle = '#aaa'; ctx.font = '13px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`문제 ${g.mathStep+1} / 3`, W/2, 130);
+    // progress dots
+    for(let i=0;i<3;i++){
+      ctx.fillStyle = i < g.mathCorrect ? '#aa44ff' : i === g.mathStep ? '#7744aa' : '#333';
+      ctx.beginPath(); ctx.arc(W/2 + (i-1)*20, 148, 7, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 28px monospace';
+    ctx.fillText(g.mathProblem.q + ' = ?', W/2, 195);
+    // input box
+    drawRoundRect(80, 215, W-160, 45, 8, '#111', '#7744aa', 2);
+    ctx.fillStyle = g.mathShake > 0 ? '#ff4444' : '#00ff88';
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText((g.mathInput || '') + (g.timer%30<15?'|':''), W/2, 247);
+    ctx.restore();
+    drawKeypad();
+    return;
+  }
+
+  if(state === STATE.CAT_CUE) {
+    drawPixelCat();
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('잠이 너무 깊이 들었어요!', W/2, H/2-30);
+    ctx.fillStyle = '#ffaa44';
+    ctx.fillText('고양이를 궁디팡팡으로 깨워봐요!', W/2, H/2+10);
+    const pulse = 0.97 + 0.03*Math.sin(g.timer*0.15);
+    ctx.fillStyle = `rgba(255,170,68,${0.3+0.2*Math.sin(g.timer*0.1)})`;
+    ctx.beginPath(); ctx.arc(W/2, H/2+55, 30*pulse, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '22px monospace';
+    ctx.fillText('▶', W/2, H/2+65);
+    return;
+  }
+
+  if(state === STATE.RHYTHM) {
+    if(g.missFlash > 0) {
+      ctx.fillStyle = 'rgba(255,0,0,0.2)'; ctx.fillRect(0,0,W,H);
+    }
+    drawPixelCat();
+    drawGauge();
+    drawHand('L', g.handL.press);
+    drawHand('R', g.handR.press);
+    g.notes.forEach(drawNote);
+    drawParticles();
+    return;
+  }
+
+  if(state === STATE.EVADE) {
+    drawPixelChar();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.font = 'bold 16px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('마지막! 버튼을 잡아라!', W/2, 80);
+    ctx.fillStyle = '#ffaa00'; ctx.font = '13px monospace';
+    ctx.fillText(`잡기 시도: ${g.evadeCount}회`, W/2, 105);
+    // glowing evade button
+    const pulse = 0.95 + 0.05*Math.sin(g.timer*0.12);
+    ctx.save();
+    ctx.translate(g.evadeBtn.x + g.evadeBtn.w/2, g.evadeBtn.y + g.evadeBtn.h/2);
+    ctx.scale(pulse, pulse);
+    drawRoundRect(-60, -25, 120, 50, 25, '#00cc44', '#00ff55', 2);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 15px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('일어나기!', 0, 7);
+    ctx.restore();
+    drawParticles();
+    return;
+  }
+
+  if(state === STATE.END) {
+    drawPixelChar();
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+    // stars burst
+    if(g.timer < 60) addParticles(W/2, H/2, '#ffdd44', 2);
+    drawParticles();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 28px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('🌟 기상 성공! 🌟', W/2, H/2-60);
+    ctx.fillStyle = '#ffdd44'; ctx.font = 'bold 36px monospace';
+    ctx.fillText(`${g.elapsed.toFixed(2)}초`, W/2, H/2);
+    // grade
+    const t = g.elapsed;
+    const grade = t < 30 ? '★★★ 천재!' : t < 60 ? '★★☆ 빠름!' : t < 90 ? '★☆☆ 보통' : '☆☆☆ 늦잠러';
+    ctx.fillStyle = '#ffaa44'; ctx.font = 'bold 20px monospace';
+    ctx.fillText(grade, W/2, H/2+50);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.font = '14px monospace';
+    ctx.fillText('터치하여 재도전', W/2, H/2+100);
+    return;
+  }
+}
+
+// ===== INPUT =====
+function getCanvasXY(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  return [(clientX - r.left) * (W / r.width), (clientY - r.top) * (H / r.height)];
+}
+
+function onTap(cx, cy) {
+  const [mx, my] = getCanvasXY(cx, cy);
+
+  if(state === STATE.ALARM) {
+    if(my > 315 && my < 355) {
+      g.startTime = Date.now(); g.timerActive = true;
+      g.mathProblem = makeMath(); state = STATE.MATH;
+    }
+    return;
+  }
+
+  if(state === STATE.MATH) {
+    if(my > 365) {
+      const col = Math.floor(mx / (W/3)), row = Math.floor((my-365)/56);
+      const keys = ['1','2','3','4','5','6','7','8','9','C','0','OK'];
+      const key = keys[Math.min(row*3+col, 11)];
+      if(key === 'C') { g.mathInput = ''; }
+      else if(key === 'OK') {
+        if(parseInt(g.mathInput) === g.mathProblem.a) {
+          addParticles(W/2, 200, '#aa44ff', 12);
+          g.mathCorrect++;
+          g.mathStep++;
+          g.mathInput = '';
+          if(g.mathStep >= 3) { state = STATE.CAT_CUE; g.timer = 0; }
+          else { g.mathProblem = makeMath(); }
+        } else {
+          g.mathShake = 18; g.mathInput = '';
+        }
+      } else if(g.mathInput.length < 5) { g.mathInput += key; }
+    }
+    return;
+  }
+
+  if(state === STATE.RHYTHM) {
+    const isL = mx < 120, isR = mx > W-120;
+    if(isL || isR) {
+      const side = isL ? 'L' : 'R';
+      if(isL) g.handL.press = 12; else g.handR.press = 12;
+      const idx = g.notes.findIndex(n => n.side === side && n.y > 280 && n.y < 430);
+      if(idx !== -1) {
+        const n = g.notes.splice(idx, 1)[0];
+        addParticles(n.x, n.y+14, side === 'L' ? '#88aaff' : '#ff88aa', 10);
+        g.rhythmGauge = Math.min(100, g.rhythmGauge + 12);
+        if(g.rhythmGauge >= 100) { state = STATE.EVADE; g.timer = 0; }
+      }
+    }
+    return;
+  }
+
+  if(state === STATE.EVADE) {
+    const b = g.evadeBtn;
+    if(mx > b.x && mx < b.x+b.w && my > b.y && my < b.y+b.h) {
+      g.timerActive = false; state = STATE.END; g.timer = 0;
+      addParticles(W/2, H/2, '#ffdd44', 20);
+    }
+    return;
+  }
+
+  if(state === STATE.END && g.timer > 80) { location.reload(); }
+}
+
+function onMove(cx, cy) {
+  if(state !== STATE.EVADE) return;
+  const [mx, my] = getCanvasXY(cx, cy);
+  const b = g.evadeBtn;
+  const dx = mx - (b.x+b.w/2), dy = my - (b.y+b.h/2);
+  if(Math.sqrt(dx*dx+dy*dy) < 100) {
+    g.evadeBtn.x = 30 + Math.random()*(W-160);
+    g.evadeBtn.y = 130 + Math.random()*(H-230);
+    g.evadeCount++;
+    addParticles(b.x+60, b.y+25, '#ff8844', 6);
+  }
+}
+
+canvas.addEventListener('touchstart', e => { e.preventDefault(); const t=e.touches[0]; onTap(t.clientX, t.clientY); }, {passive:false});
+canvas.addEventListener('touchmove', e => { e.preventDefault(); const t=e.touches[0]; onMove(t.clientX, t.clientY); }, {passive:false});
+canvas.addEventListener('mousedown', e => onTap(e.clientX, e.clientY));
+canvas.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+loop();
+</script>
